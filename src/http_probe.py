@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Callable
 
 
 @dataclass
@@ -22,7 +22,50 @@ class ProbeResult:
     bytes: int | None = None
 
 
-def probe(url: str, timeout: float, method: str = "GET") -> ProbeResult:
+def parse_expect_status(spec: str) -> Callable[[int | None], bool]:
+    """Parse '200,204,300-399' into a status predicate. Empty/default: 200-399."""
+    text = (spec or "").strip()
+    if not text:
+        return lambda status: status is not None and 200 <= status < 400
+
+    accepted: set[int] = set()
+    for part in text.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            left, right = token.split("-", 1)
+            try:
+                start = int(left)
+                end = int(right)
+            except ValueError as ex:
+                raise SystemExit(f"invalid --expect-status range: {token!r}") from ex
+            if start > end or start < 100 or end > 599:
+                raise SystemExit(f"invalid --expect-status range: {token!r}")
+            accepted.update(range(start, end + 1))
+        else:
+            try:
+                code = int(token)
+            except ValueError as ex:
+                raise SystemExit(f"invalid --expect-status code: {token!r}") from ex
+            if code < 100 or code > 599:
+                raise SystemExit(f"invalid --expect-status code: {token!r}")
+            accepted.add(code)
+
+    if not accepted:
+        raise SystemExit("--expect-status must list at least one code or range")
+
+    return lambda status: status is not None and status in accepted
+
+
+def probe(
+    url: str,
+    timeout: float,
+    method: str = "GET",
+    expect_ok: Callable[[int | None], bool] | None = None,
+) -> ProbeResult:
+    if expect_ok is None:
+        expect_ok = parse_expect_status("")
     req = urllib.request.Request(url, method=method.upper())
     started = time.perf_counter()
     try:
@@ -31,20 +74,23 @@ def probe(url: str, timeout: float, method: str = "GET") -> ProbeResult:
             elapsed = (time.perf_counter() - started) * 1000.0
             return ProbeResult(
                 url=url,
-                ok=200 <= resp.status < 400,
+                ok=expect_ok(resp.status),
                 status=resp.status,
                 elapsed_ms=round(elapsed, 2),
                 bytes=len(body),
             )
     except urllib.error.HTTPError as ex:
         elapsed = (time.perf_counter() - started) * 1000.0
-        return ProbeResult(
-            url=url,
-            ok=False,
-            status=ex.code,
-            elapsed_ms=round(elapsed, 2),
-            error=str(ex.reason),
-        )
+        try:
+            return ProbeResult(
+                url=url,
+                ok=expect_ok(ex.code),
+                status=ex.code,
+                elapsed_ms=round(elapsed, 2),
+                error=str(ex.reason),
+            )
+        finally:
+            ex.close()
     except Exception as ex:  # noqa: BLE001 - CLI boundary
         elapsed = (time.perf_counter() - started) * 1000.0
         return ProbeResult(
@@ -61,6 +107,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("urls", nargs="+", help="One or more URLs")
     parser.add_argument("--timeout", type=float, default=5.0)
     parser.add_argument("--method", default="GET")
+    parser.add_argument(
+        "--expect-status",
+        default="",
+        help="Accepted statuses, e.g. 200,204,300-399 (default: 200-399)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON report")
     args = parser.parse_args(argv)
     args.method = args.method.upper()
@@ -68,7 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout <= 0:
         raise SystemExit("--timeout must be > 0")
 
-    results = [probe(url, args.timeout, args.method) for url in args.urls]
+    expect_ok = parse_expect_status(args.expect_status)
+    results = [probe(url, args.timeout, args.method, expect_ok) for url in args.urls]
     payload: list[dict[str, Any]] = [asdict(r) for r in results]
 
     if args.json:
