@@ -26,14 +26,27 @@ Exit codes: `0` when every probe succeeds, `1` when any probe fails.
 
 PowerShell: after a run, check `$LASTEXITCODE` (`0` ok, `1` any failure).
 
+`--expect-status` is a strict comma-separated list of HTTP codes and inclusive
+ranges. Codes must be from `100` through `599`; empty entries, reversed ranges,
+and malformed values are rejected. An HTTP error such as `404` counts as
+successful when it is explicitly accepted.
+
 ## Options
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--timeout` | `5.0` | Request timeout in seconds |
+| `--timeout` | `5.0` | Finite request timeout greater than zero, in seconds |
 | `--method` | `GET` | HTTP method (for example `HEAD`) |
 | `--expect-status` | `200-399` | Accepted codes/ranges, e.g. `200,204,500-501` |
 | `--json` | off | Emit a JSON report |
+
+## Failure details
+
+Each JSON result includes an `error_kind` field. It is `null` for successful
+probes and one of `http`, `timeout`, `network`, `invalid-url`, or `unexpected`
+for failures. Timeout messages use the configured duration instead of
+platform-specific socket text, which keeps reports consistent across Windows
+and Linux.
 
 ## Tests
 
