@@ -113,6 +113,110 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(result.error_kind, "invalid-url")
         self.assertIn("unknown url type", result.error or "")
 
+    def test_validate_http_url_rejects_non_http_and_malformed(self) -> None:
+        for url in (
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/resource",
+            "https://",
+            "http://example.com/path with space",
+            "https://example.com/\r\nX-Injected: 1",
+        ):
+            with self.subTest(url=url):
+                result = http_probe.probe(url, timeout=2.0)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.error_kind, "invalid-url")
+
+    def test_validate_http_method(self) -> None:
+        self.assertEqual(http_probe.validate_http_method("head"), "HEAD")
+        for bad in ("", "   ", "GET /", "GET\r\nX"):
+            with self.subTest(method=bad), self.assertRaises(SystemExit):
+                http_probe.validate_http_method(bad)
+
+    def test_parse_headers_valid_and_invalid(self) -> None:
+        parsed = http_probe.parse_headers(
+            ["User-Agent: http-probe/1.0", "X-Env: staging:eu"]
+        )
+        self.assertEqual(
+            parsed,
+            {"User-Agent": "http-probe/1.0", "X-Env": "staging:eu"},
+        )
+        for bad in (
+            "NoColonHeader",
+            ": missing-name",
+            "Bad Name: value",
+            "X-Test: bad\r\nvalue",
+        ):
+            with self.subTest(header=bad), self.assertRaises(SystemExit):
+                http_probe.parse_headers([bad])
+
+    def test_probe_sends_custom_headers(self) -> None:
+        captured = {}
+
+        class Resp:
+            status = 200
+
+            def read(self) -> bytes:
+                return b"ok"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout):
+            captured["headers"] = dict(req.header_items())
+            captured["method"] = req.get_method()
+            return Resp()
+
+        with patch("http_probe.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = http_probe.probe(
+                "https://example.com/health",
+                timeout=3.0,
+                method="HEAD",
+                headers={"X-Probe-Id": "abc123"},
+            )
+        self.assertTrue(result.ok)
+        self.assertEqual(captured["method"], "HEAD")
+        self.assertEqual(captured["headers"].get("X-probe-id"), "abc123")
+
+    def test_cli_accepts_repeatable_headers(self) -> None:
+        seen_headers = []
+
+        class Resp:
+            status = 204
+
+            def read(self) -> bytes:
+                return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout):
+            seen_headers.append(dict(req.header_items()))
+            return Resp()
+
+        with patch("http_probe.urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("sys.stdout", new_callable=io.StringIO):
+                code = http_probe.main(
+                    [
+                        "https://example.com",
+                        "-H",
+                        "X-One: 1",
+                        "--header",
+                        "X-Two: 2",
+                        "--expect-status",
+                        "204",
+                    ]
+                )
+        self.assertEqual(code, 0)
+        self.assertEqual(seen_headers[0].get("X-one"), "1")
+        self.assertEqual(seen_headers[0].get("X-two"), "2")
+
     def test_cli_rejects_bad_timeout(self) -> None:
         for timeout in ("0", "nan", "inf"):
             with (
