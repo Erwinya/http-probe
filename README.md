@@ -13,6 +13,7 @@ CLI, configurable expected statuses, unit tests, packaging, and CI.
 ```powershell
 python src\http_probe.py https://example.com --json
 python src\http_probe.py https://example.com --expect-status 200,204,300-399
+python src\http_probe.py https://example.com -H "User-Agent: http-probe/0.1" --method HEAD
 ```
 
 Install locally (optional):
@@ -37,8 +38,12 @@ successful when it is explicitly accepted.
 |------|---------|---------|
 | `--timeout` | `5.0` | Finite request timeout greater than zero, in seconds |
 | `--method` | `GET` | HTTP method (for example `HEAD`) |
+| `-H`, `--header` | none | Repeatable `Name: Value` request header (rejects CR/LF injection) |
 | `--expect-status` | `200-399` | Accepted codes/ranges, e.g. `200,204,500-501` |
 | `--json` | off | Emit a JSON report |
+
+Only `http` and `https` URLs with a valid host are accepted; other schemes or
+malformed URLs are reported as `invalid-url` failures.
 
 ## Failure details
 

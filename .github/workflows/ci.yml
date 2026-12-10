@@ -26,4 +26,6 @@ jobs:
       - name: Test
         run: python -m unittest discover -s tests -v
       - name: Smoke
-        run: python -m http_probe --help
+        run: |
+          python -m http_probe --help
+          http-probe --help
